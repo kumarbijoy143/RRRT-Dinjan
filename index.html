@@ -30,6 +30,9 @@ CODE INDEX / QUICK NAVIGATION
 22. RRRT complaint source: own slips (banner, 2-row header, satisfaction tick columns), summary and settings
 25. External files: rrrt-header.js holds the RRRT banner picture (loaded in <head>); keep it in the same folder as index.html
 26. External file: style.css holds all CSS (theme, layout, slips, print rules); keep it in the same folder as index.html
+27. Storage layer (ComplaintStore) for complaints and the Storage Status panel in Settings (engine, usage, IndexedDB self-test)
+28. RRRT file import, phase A reads CSV/XLSX, maps columns, previews; phase B review screen (ticks, category chips, edit wording), import ledger that skips rows already imported, one-step commit with slip check, Undo last import; styles for it are in the <style id="rrrt-import-style"> block in <head>
+28. IndexedDB shadow copy (IdbMirror): second copy of complaints kept in sync after every save; never read at startup; verify and re-copy in Settings
 NOTE: Documentation comments only; application code and behavior are unchanged.
 ===============================================================================
 -->
@@ -44,9 +47,52 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
   <!-- RRRT banner image (separate file; bump ?v= when the picture changes) -->
   <script src="rrrt-header.js?v=1"></script>
-  <link rel="stylesheet" href="style.css?v=1">
+  <link rel="stylesheet" href="style.css?v=2">
+  <style id="rrrt-import-style">
+    /* RRRT file import overlay (phase A). Uses the theme variables from style.css. */
+    .imp-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 250; background: var(--theme-surface-bg, #f2f4f7); display: none; flex-direction: column; }
+    .imp-overlay.open { display: flex; }
+    .imp-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; background: var(--theme-card-bg, #fff); border-bottom: 1px solid var(--theme-border, #e2e8f0); }
+    .imp-top h2 { font-size: 1rem; font-weight: 700; }
+    .imp-body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 12px 14px 48px; max-width: 900px; width: 100%; margin: 0 auto; }
+    .imp-note { background: #e0f2fe; color: #075985; border-radius: 10px; padding: 9px 12px; font-size: 0.78rem; font-weight: 600; margin-bottom: 10px; }
+    .imp-err { background: #fee2e2; color: #7f1d1d; border: 1px solid #fca5a5; border-radius: 10px; padding: 10px 12px; font-size: 0.82rem; font-weight: 600; margin-bottom: 10px; word-break: break-word; }
+    .imp-file { font-size: 0.78rem; color: var(--theme-text-muted, #8e8e93); font-weight: 600; margin-bottom: 8px; word-break: break-word; }
+    .imp-chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
+    .imp-chip { background: var(--theme-card-bg, #fff); border: 1px solid var(--theme-border, #e2e8f0); border-radius: 12px; padding: 8px 4px; text-align: center; }
+    .imp-chip b { display: block; font-size: 1.25rem; font-weight: 800; }
+    .imp-chip span { font-size: 0.62rem; font-weight: 700; color: var(--theme-text-muted, #8e8e93); text-transform: uppercase; letter-spacing: 0.4px; }
+    .imp-chip.good b { color: #15803d; } .imp-chip.warn b { color: #b45309; } .imp-chip.bad b { color: #b91c1c; }
+    .imp-map { background: var(--theme-card-bg, #fff); border: 1px solid var(--theme-border, #e2e8f0); border-radius: 12px; padding: 8px 12px; margin-bottom: 10px; }
+    .imp-map summary { cursor: pointer; font-size: 0.82rem; font-weight: 700; padding: 4px 0; }
+    .imp-map .imp-maprow { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+    .imp-map .imp-maprow label { flex: 0 0 42%; margin: 0; font-size: 0.68rem; }
+    .imp-map select { height: 36px; font-size: 0.8rem; padding: 0 8px; }
+    .imp-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 8px; font-size: 0.78rem; font-weight: 600; }
+    .imp-tools label { display: flex; align-items: center; gap: 6px; margin: 0; text-transform: none; font-size: 0.78rem; letter-spacing: 0; color: var(--theme-text-main, #1c1c1e); }
+    .imp-tools input { width: 18px; height: 18px; padding: 0; }
+    .imp-row { background: var(--theme-card-bg, #fff); border: 1px solid var(--theme-border, #e2e8f0); border-left: 4px solid #15803d; border-radius: 12px; padding: 9px 12px; margin-bottom: 8px; }
+    .imp-row.check { border-left-color: #b45309; }
+    .imp-row.skip { border-left-color: #94a3b8; opacity: 0.75; }
+    .imp-r1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.82rem; font-weight: 700; }
+    .imp-n { color: var(--theme-text-muted, #8e8e93); font-weight: 600; font-size: 0.72rem; }
+    .imp-tag { font-size: 0.7rem; font-weight: 700; padding: 2px 8px; border-radius: 8px; background: #dcfce7; color: #166534; }
+    .imp-tag.bad { background: #fee2e2; color: #991b1b; }
+    .imp-tag.gray { background: #e2e8f0; color: #475569; }
+    .imp-was { font-size: 0.68rem; color: var(--theme-text-muted, #8e8e93); font-weight: 600; }
+    .imp-det { font-size: 0.86rem; margin: 5px 0; word-break: break-word; }
+    .imp-r3 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 600; }
+    .imp-flags { margin-top: 5px; font-size: 0.74rem; font-weight: 700; color: #b45309; }
+    .imp-more { width: 100%; margin-top: 4px; }
+    .imp-tick { width: 20px; height: 20px; padding: 0; flex-shrink: 0; }
+    .imp-edit { height: 36px; font-size: 0.84rem; }
+    .imp-row .chip { padding: 3px 9px; font-size: 0.7rem; }
+    .imp-flags.bad { color: #b91c1c; }
+    .imp-bar { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 0 4px; background: var(--theme-surface-bg, #f2f4f7); }
+    .imp-bar .btn[disabled] { opacity: 0.45; }
+  </style>
 </head>
-<body class="theme-crimson">
+<body class="theme-win10">
 
   <!-- ===== START: HEADER BANNER ===== -->
   <!-- Header Banner -->
@@ -56,8 +102,8 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
         <svg viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
       </div>
       <div>
-        <h1>AGE B/R-II</h1>
-        <div style="font-size:0.68rem; color:var(--theme-text-muted); font-weight:600;">Maintenance Management</div>
+        <h1>AGE B/R-II Dinjan</h1>
+        <div style="font-size:0.68rem; color:var(--theme-text-muted); font-weight:600;">Maintenance Management Portal</div>
       </div>
     </div>
     <span class="header-badge" id="app-date-indicator"></span>
@@ -80,7 +126,27 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
 
         <form id="complaint-form" onsubmit="saveOrUpdateComplaint(event)">
           <div class="form-group">
-            <label>Complaint Source</label>
+		  <div class="card">
+        <div class="card-header">
+          <div class="card-title">
+            <svg viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            <form id="complaint-form" onsubmit="saveOrUpdateComplaint(event)">
+          <div class="form-group">
+            <label>Date</label>
+            <input type="date" id="input-date" required>
+          </div>
+          </div>
+		  <div style="display:flex; gap:6px;">
+            <button type="button" class="btn btn-secondary" style="height:34px; padding:0 12px; font-size:0.75rem;" onclick="switchNav('tab-slips', this)">Print</button>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="btn btn-secondary" id="rrrt-undo-btn" style="display:none; height:34px; padding:0 12px; font-size:0.75rem;" onclick="rrrtUndoLast()">Undo import</button>
+            <button type="button" class="btn btn-secondary" style="height:34px; padding:0 12px; font-size:0.75rem;" onclick="document.getElementById('rrrt-import-file').click()">Import RRRT file</button>
+          </div>
+          <input type="file" id="rrrt-import-file" style="display:none;" onchange="onRrrtImportFile(event)">
+        </div>
+            <div class="form-group">
+			<label>Complaint Source</label>
             <div class="source-selector">
               <button type="button" class="source-btn active" id="btn-src-register" onclick="chooseSource('REGISTER')">
                 <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
@@ -103,11 +169,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
           </div>
 
           <!-- Separate Rows for Date and Unit to eliminate mobile crowding -->
-          <div class="form-group">
-            <label>Date</label>
-            <input type="date" id="input-date" required>
-          </div>
-
+          
           <div class="form-group">
             <label>Unit / Central Amenity</label>
             <div id="unit-custom-trigger" style="height:44px; background:#fafafa; border:1.5px solid var(--theme-border); border-radius:var(--radius-sm); display:flex; justify-content:space-between; align-items:center; padding:0 12px; cursor:pointer;" onclick="openUnitBottomSheet()">
@@ -138,7 +200,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
                 <button type="button" id="btn-pref-t" onclick="choosePrefix('T')">T-</button>
                 <button type="button" id="btn-pref-st" onclick="choosePrefix('ST')">ST-</button>
                 <button type="button" id="btn-pref-post" onclick="choosePrefix('POST')">Post No.</button>
-                <button type="button" id="btn-pref-text" onclick="choosePrefix('TEXT')">TEXT (Custom)</button>
+                <button type="button" id="btn-pref-text" onclick="choosePrefix('TEXT')">Custom</button>
               </div>
               <input type="text" id="input-bldg" inputmode="tel" placeholder="e.g. 14/3 or 73/2" required oninput="evaluateExactLocationDuplicates()">
             </div>
@@ -173,6 +235,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
             <svg viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
             Logged Today
           </div>
+          <input type="file" id="rrrt-import-file" style="display:none;" onchange="onRrrtImportFile(event)">
         </div>
         <div class="table-responsive">
           <table class="app-table">
@@ -412,6 +475,30 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
           </table>
         </div>
 
+
+        
+        <div class="table-responsive">
+          <table class="app-table">
+            <thead>
+              <tr>
+                <th colspan="3" style="background:#e0f2fe; color:#0369a1; text-align:center;">ZONE-IV</th>
+              </tr>
+              <tr>
+                <th>Sector B</th>
+                <th>Sec C</th>
+                <th>OTM</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td id="day-z4-secb" style="font-weight:700; text-align:center;">0</td>
+				<td id="day-z4-secc" style="font-weight:700; text-align:center;">0</td>
+                <td id="day-z4-otm" style="font-weight:700; text-align:center;">0</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
         <div class="table-responsive" style="margin-top:10px;">
           <table class="app-table">
             <thead>
@@ -484,6 +571,10 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
             <option value="theme-teal">Deep Teal (WhatsApp Theme)</option>
             <option value="theme-indigo">Royal Indigo (Apple Navy)</option>
             <option value="theme-slate">Midnight Slate</option>
+			<option value="theme-win98">Windows 98 (Classic)</option>
+			<option value="theme-winxp">Windows XP (Luna)</option>
+			<option value="theme-win10">Windows 10</option>
+			<option value="theme-win11">Windows 11</option>
           </select>
         </div>
       </div>
@@ -502,18 +593,21 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
         </div>
       </div>
 
-      <!-- In-App Code Updater -->
-      <div class="card" style="border: 2px solid var(--theme-primary);">
+      <!-- Storage Status -->
+      <div class="card" id="storage-status-card">
         <div class="card-header">
           <div class="card-title">
-            <svg viewBox="0 0 24 24"><path d="M4 17v2h16v-2H4zm8-15L4.5 9.5l1.42 1.42L11 5.83V15h2V5.83l5.08 5.09 1.42-1.42L12 2z"/></svg>
-            In-App Code Updater (Hot-Patch)
+            <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+            Storage Status
           </div>
         </div>
-        <input type="file" id="ota-html-input" style="display:none;" accept=".html" onchange="handleAppCodeUpdate(event)">
-        <button class="btn btn-primary" onclick="document.getElementById('ota-html-input').click()">
-          ⚡ Update App Code (.html)
-        </button>
+        <div id="storage-status-body" class="muted">Open this tab to load the status.</div>
+        <div style="display:flex; gap:8px; margin-top:12px;">
+          <button type="button" class="btn btn-secondary" style="flex:1; min-width:0;" onclick="refreshStorageStatus()">Refresh</button>
+          <button type="button" class="btn btn-secondary" id="btn-storage-selftest" style="flex:1; min-width:0;" onclick="runStorageSelfTest()">Run self-test</button>
+        </div>
+        <button type="button" class="btn btn-secondary" style="width:100%; margin-top:8px;" onclick="repairIdbCopy()">Re-copy to IndexedDB</button>
+        <div id="storage-selftest-result" class="muted" style="margin-top:10px; font-weight:700;"></div>
       </div>
 
       <!-- Slip Builder (Contracts) -->
@@ -706,7 +800,6 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
     <!-- ===== END: TAB 5 - MASTER SETTINGS ===== -->
   </main>
   <!-- ===== END: MAIN CONTENT AND APP TABS ===== -->
-  </main>
 
   <!-- ===== START: UNIT SELECTOR BOTTOM SHEET ===== -->
   <!-- Bottom Sheet Unit Selector (Replacing Bulky Native Select) -->
@@ -735,6 +828,15 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
         <button type="button" class="btn btn-primary" id="modal-btn-ok" style="flex:1;" onclick="closeAppDialog(true)">OK</button>
       </div>
     </div>
+  </div>
+
+  <!-- RRRT import overlay (review and import) -->
+  <div class="imp-overlay" id="import-overlay">
+    <div class="imp-top">
+      <h2>Import RRRT Complaints</h2>
+      <button type="button" class="btn btn-secondary" style="height:36px; padding:0 14px;" onclick="closeRrrtImport()">Close</button>
+    </div>
+    <div class="imp-body" id="import-body"></div>
   </div>
 
   <!-- Fixed Bottom Navigation Bar -->
@@ -786,8 +888,204 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
       "TOILET BLOCK"
     ];
 
+    // ===== START: COMPLAINT STORAGE LAYER (engine: browser local storage) =====
+    // All complaint loading/saving goes through ComplaintStore, so the storage engine can be changed in one place later.
+    const COMPLAINTS_KEY = "age_v6_complaints";
+    const ComplaintStore = {
+      engine: "localStorage",
+      // Reads the saved complaints. If the saved text is damaged, it is first copied to a separate key so it can never be overwritten silently.
+      load() {
+        let raw = null;
+        try { raw = localStorage.getItem(COMPLAINTS_KEY); } catch (e) { return []; }
+        if (raw === null) return [];
+        try {
+          const v = JSON.parse(raw);
+          if (Array.isArray(v)) return v;
+        } catch (e) { /* damaged text: keep a rescue copy below */ }
+        try { localStorage.setItem(COMPLAINTS_KEY + "_damaged_" + Date.now(), raw); } catch (e) {}
+        return [];
+      },
+      // Returns true when saved, false when the browser refused (for example, storage is full).
+      save(list) {
+        try { localStorage.setItem(COMPLAINTS_KEY, JSON.stringify(list)); return true; }
+        catch (e) { return false; }
+      }
+    };
+    // ===== END: COMPLAINT STORAGE LAYER =====
+
+    // ===== START: INDEXEDDB SHADOW COPY (second copy of complaints; the app never reads from it at startup) =====
+    // Local storage stays the main copy. After every successful save, only the complaints that were added, changed or
+    // removed are written to IndexedDB. Any failure here is reported in Settings > Storage Status and never affects the main save.
+    const IdbMirror = {
+      DB_NAME: "age_br2_main",
+      STORE: "complaints",
+      supported: (() => { try { return typeof indexedDB !== "undefined" && !!indexedDB; } catch (e) { return false; } })(), // reading indexedDB can throw in restricted pages
+      db: null,
+      snap: null,            // Map: key -> { json, id } of what IndexedDB is known to hold (null until first read)
+      queue: Promise.resolve(),
+      pending: false,
+      status: { state: "idle", lastOk: null, lastError: "", skipped: 0 },
+
+      _validId(c) {
+        const t = c && typeof c.id;
+        return (t === "string" && c.id !== "") || (t === "number" && isFinite(c.id));
+      },
+      _key(c) { return (typeof c.id) + ":" + c.id; },
+
+      open() {
+        if (this.db) return Promise.resolve(this.db);
+        return new Promise((resolve, reject) => {
+          if (!this.supported) { reject(new Error("IndexedDB is not available")); return; }
+          let settled = false, req;
+          const timer = setTimeout(() => { if (!settled) { settled = true; reject(new Error("opening the database timed out")); } }, 8000);
+          try { req = indexedDB.open(this.DB_NAME, 1); }
+          catch (e) { settled = true; clearTimeout(timer); reject(e); return; }
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(this.STORE)) {
+              const st = db.createObjectStore(this.STORE, { keyPath: "id" });
+              st.createIndex("date", "date");
+            }
+          };
+          req.onsuccess = () => {
+            const db = req.result;
+            if (settled) { try { db.close(); } catch (e) {} return; }
+            settled = true; clearTimeout(timer);
+            db.onversionchange = () => { try { db.close(); } catch (e) {} if (this.db === db) { this.db = null; this.snap = null; } };
+            db.onclose = () => { if (this.db === db) { this.db = null; this.snap = null; } };
+            this.db = db;
+            resolve(db);
+          };
+          req.onerror = () => { if (settled) return; settled = true; clearTimeout(timer); reject(req.error || new Error("could not open the database")); };
+          req.onblocked = () => { if (settled) return; settled = true; clearTimeout(timer); reject(new Error("the database is blocked by another connection")); };
+        });
+      },
+
+      _txDone(tx) {
+        return new Promise((resolve, reject) => {
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error("transaction failed"));
+          tx.onabort = () => reject(tx.error || new Error("transaction aborted"));
+        });
+      },
+
+      _getAll(db) {
+        return new Promise((resolve, reject) => {
+          const rq = db.transaction(this.STORE, "readonly").objectStore(this.STORE).getAll();
+          rq.onsuccess = () => resolve(rq.result || []);
+          rq.onerror = () => reject(rq.error || new Error("read failed"));
+        });
+      },
+
+      // Works out, in one go, what must be written so that IndexedDB equals the app's complaint list.
+      _plan(list, snap) {
+        const puts = [], seen = new Set();
+        let skipped = 0;
+        for (const c of list) {
+          if (!this._validId(c)) { skipped++; continue; }
+          const key = this._key(c);
+          if (seen.has(key)) { skipped++; continue; }
+          seen.add(key);
+          const json = JSON.stringify(c);
+          const old = snap.get(key);
+          if (!old || old.json !== json) puts.push({ key: key, rec: c, json: json });
+        }
+        const dels = [];
+        snap.forEach((v, key) => { if (!seen.has(key)) dels.push({ key: key, id: v.id }); });
+        return { puts: puts, dels: dels, skipped: skipped };
+      },
+
+      async _sync() {
+        const db = await this.open();
+        if (!this.snap) {
+          const all = await this._getAll(db);
+          const m = new Map();
+          all.forEach(v => m.set(this._key(v), { json: JSON.stringify(v), id: v.id }));
+          this.snap = m;
+        }
+        const snap = this.snap;
+        // plan and queue all writes in the same tick, so the copy always matches one moment of the app's data
+        const plan = this._plan(app.complaints, snap);
+        if (plan.puts.length || plan.dels.length) {
+          const tx = db.transaction(this.STORE, "readwrite");
+          const st = tx.objectStore(this.STORE);
+          plan.puts.forEach(p => st.put(p.rec));
+          plan.dels.forEach(d => st.delete(d.id));
+          await this._txDone(tx);
+          plan.puts.forEach(p => snap.set(p.key, { json: p.json, id: p.rec.id }));
+          plan.dels.forEach(d => snap.delete(d.key));
+        }
+        this.status.skipped = plan.skipped;
+      },
+
+      // Runs a job and records the result. Never rejects.
+      _run(job) {
+        this.status.state = "syncing";
+        return job().then(() => {
+          this.status.state = "ok";
+          this.status.lastOk = Date.now();
+          this.status.lastError = "";
+        }, err => {
+          this.status.state = "error";
+          this.status.lastError = (err && err.message) || String(err);
+        });
+      },
+
+      // Called after every successful main save (and at startup). Several quick calls are merged into one sync.
+      schedule() {
+        if (!this.supported) { this.status.state = "off"; return; }
+        if (this.pending) return;
+        this.pending = true;
+        this.queue = this.queue.then(() => { this.pending = false; return this._run(() => this._sync()); });
+      },
+
+      async _verify() {
+        const db = await this.open();
+        const recs = await this._getAll(db);
+        const idbMap = new Map();
+        recs.forEach(v => idbMap.set(this._key(v), JSON.stringify(v)));
+        let missing = 0, changed = 0, skipped = 0;
+        const seen = new Set();
+        app.complaints.forEach(c => {
+          if (!this._validId(c)) { skipped++; return; }
+          const key = this._key(c);
+          if (seen.has(key)) { skipped++; return; }
+          seen.add(key);
+          if (!idbMap.has(key)) missing++;
+          else if (idbMap.get(key) !== JSON.stringify(c)) changed++;
+        });
+        let extra = 0;
+        idbMap.forEach((v, key) => { if (!seen.has(key)) extra++; });
+        // if the copy differs from what this page believes it wrote, forget that belief so the next sync re-reads IndexedDB and heals it
+        if (missing || changed || extra) { this.snap = null; this.schedule(); }
+        return { local: app.complaints.length, idb: recs.length, missing: missing, changed: changed, extra: extra, skipped: skipped };
+      },
+
+      // Compares the IndexedDB copy with the app's complaints (read-only). Resolves to a result or { error }.
+      verify() {
+        return new Promise(resolve => {
+          this.queue = this.queue.then(() => this._verify().then(resolve, err => resolve({ error: (err && err.message) || String(err) })));
+        });
+      },
+
+      // Empties the IndexedDB copy and writes everything again from the app's current list.
+      resync() {
+        return new Promise(resolve => {
+          this.queue = this.queue.then(() => this._run(async () => {
+            const db = await this.open();
+            const tx = db.transaction(this.STORE, "readwrite");
+            tx.objectStore(this.STORE).clear();
+            await this._txDone(tx);
+            this.snap = new Map();
+            await this._sync();
+          }).then(() => resolve({ ok: this.status.state === "ok", error: this.status.lastError })));
+        });
+      }
+    };
+    // ===== END: INDEXEDDB SHADOW COPY =====
+
     let storedUnits = JSON.parse(localStorage.getItem("age_v6_units"));
-    let storedComplaints = JSON.parse(localStorage.getItem("age_v6_complaints")) || [];
+    let storedComplaints = ComplaintStore.load();
     let storedPresets = JSON.parse(localStorage.getItem("age_v6_presets")) || DEFAULT_PRESETS;
     let storedCfg = JSON.parse(localStorage.getItem("age_v6_cfg")) || {};
     const DEFAULT_CATEGORY = "SEWAGE"; // complaints without a category are treated as SEWAGE (stored data is never rewritten)
@@ -819,7 +1117,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
         armaanLabel: storedCfg.armaanLabel || "ARMAAN",
         z3Contractor: storedCfg.z3Contractor || "M/s G. S. Enterprises & Co.",
         z4Contractor: storedCfg.z4Contractor || "M/s A. K. Brothers",
-        uiTheme: storedCfg.uiTheme || "theme-crimson",
+        uiTheme: storedCfg.uiTheme || "theme-win10",
         dupDays: storedCfg.dupDays || 7,
         rrrtRowHeight: storedCfg.rrrtRowHeight || 7.8
       }
@@ -842,7 +1140,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
     const RRRT_BANNER_RATIO = (window.RRRT_HEADER && Number(window.RRRT_HEADER.ratio) > 0) ? Number(window.RRRT_HEADER.ratio) : 0.03;
 
     document.addEventListener("DOMContentLoaded", () => {
-      const today = new Date().toISOString().split("T")[0];
+      const today = todayLocal();
       const curMonth = today.substring(0, 7);
 
       document.getElementById("input-date").value = today;
@@ -870,6 +1168,8 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
 
       initPinchToZoom();
       setTimeout(fitSlipToScreenWidth, 350);
+      rrrtUpdateUndoButton();
+      setTimeout(() => IdbMirror.schedule(), 1200); // start the IndexedDB shadow copy after the screen is ready
     });
 
     /* ==========================================================================
@@ -908,6 +1208,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
         renderMonthlySummary();
         renderDayWiseMatrix();
       }
+      if (tabId === "tab-settings") refreshStorageStatus();
     }
 
     /* ==========================================================================
@@ -996,8 +1297,8 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
 
       if (p === "TEXT") {
         bldgInput.inputMode = "text";
-        bldgInput.placeholder = "e.g. Near Deep End Pool, Pump Room";
-        headingLbl.innerText = "Facility Landmark / Custom Location (Freeform Text)";
+        bldgInput.placeholder = "e.g. Near Swimming Pool, Pump Room";
+        headingLbl.innerText = "Freeform Text";
       } else {
         bldgInput.inputMode = "tel";
         bldgInput.placeholder = "e.g. 14/3 or 73/2";
@@ -1133,7 +1434,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
         cancelComplaintEdit();
       } else {
         const record = {
-          id: "AGE-" + Date.now(),
+          id: newComplaintId(),
           date: date,
           unit: unitName,
           zone: unitObj ? unitObj.zone : "Zone-IV",
@@ -1212,9 +1513,186 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
     }
 
         // ===== START: COMPLAINT STORAGE AND TODAY REGISTER FUNCTIONS =====
-    function persistComplaints() {
-      localStorage.setItem("age_v6_complaints", JSON.stringify(app.complaints));
+    // Unique complaint id. Old ids ("AGE-<time>") stay valid; the counter stops bulk imports colliding in the same millisecond.
+    let complaintIdSeq = 0;
+    function newComplaintId(taken) {
+      for (;;) {
+        complaintIdSeq = (complaintIdSeq + 1) % 100000;
+        const id = "AGE-" + Date.now() + "-" + complaintIdSeq;
+        if (!(taken ? taken.has(id) : app.complaints.some(c => c.id === id))) return id;
+      }
     }
+
+    function persistComplaints() {
+      if (!ComplaintStore.save(app.complaints)) {
+        triggerAppAlert("Storage Error", "Could not save complaints. The device storage may be full. Use Settings > Export JSON now to keep a copy, then free up space.");
+        return false;
+      }
+      IdbMirror.schedule();
+      return true;
+    }
+
+    // ===== START: STORAGE STATUS PANEL AND SELF-TEST =====
+    function ssRow(label, value, tone) {
+      const color = tone === "bad" ? "#b91c1c" : (tone === "warn" ? "#b45309" : (tone === "good" ? "#15803d" : "var(--theme-text-main)"));
+      return `<div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; padding:7px 0; border-bottom:1px solid var(--theme-border); font-size:0.8rem;">
+        <span style="flex:0 0 38%; color:var(--theme-text-muted); font-weight:600;">${rrrtEsc(label)}</span>
+        <span style="flex:1 1 0; min-width:0; color:${color}; font-weight:700; text-align:right; overflow-wrap:anywhere;">${rrrtEsc(value)}</span></div>`;
+    }
+
+    function ssFmtBytes(n) {
+      if (typeof n !== "number" || isNaN(n)) return "n/a";
+      if (n < 1024) return n + " B";
+      if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+      if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+      return (n / 1073741824).toFixed(2) + " GB";
+    }
+
+    // Counts characters (not bytes) held in local storage under this app's own keys (age_v6_*).
+    function ssLocalStorageUsage() {
+      let appChars = 0, complaintChars = 0, damaged = 0;
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k === null) continue;
+          if (k.indexOf("age_v6_") !== 0) continue;
+          const len = k.length + (localStorage.getItem(k) || "").length;
+          appChars += len;
+          if (k === COMPLAINTS_KEY) complaintChars = len;
+          if (k.indexOf("_damaged_") > -1) damaged++;
+        }
+      } catch (e) { return null; }
+      return { appChars: appChars, complaintChars: complaintChars, damaged: damaged };
+    }
+
+    // Rows describing the IndexedDB shadow copy (read-only check against the app's complaints).
+    async function ssMirrorRows() {
+      if (!IdbMirror.supported) return ssRow("IndexedDB copy", "Not available in this WebView", "warn");
+      const v = await Promise.race([IdbMirror.verify(), new Promise(r => setTimeout(() => r({ error: "timed out" }), 10000))]);
+      let h = "";
+      if (v.error) {
+        h += ssRow("IndexedDB copy", "could not be checked: " + v.error, "warn");
+      } else {
+        const same = v.missing === 0 && v.extra === 0 && v.changed === 0;
+        h += ssRow("IndexedDB copy", same ? (v.idb + " of " + v.local + " - matches") : (v.idb + " stored; " + v.missing + " missing, " + v.extra + " extra, " + v.changed + " changed"), same ? "good" : "warn");
+        if (v.skipped) h += ssRow("Not copied", v.skipped + " complaint(s) without a usable unique id", "warn");
+      }
+      const st = IdbMirror.status;
+      h += ssRow("Last IndexedDB sync", st.lastOk ? new Date(st.lastOk).toLocaleString() : "not yet", st.state === "error" ? "warn" : "");
+      if (st.state === "error" && st.lastError) h += ssRow("Last sync error", st.lastError, "bad");
+      return h;
+    }
+
+    let ssRefreshSeq = 0;
+    async function refreshStorageStatus() {
+      const box = document.getElementById("storage-status-body");
+      if (!box) return;
+      const seq = ++ssRefreshSeq;
+      IdbMirror.schedule(); // make sure pending changes are copied before the check below
+      let html = "";
+      html += ssRow("Main storage", ComplaintStore.engine === "localStorage" ? "Browser local storage" : String(ComplaintStore.engine), "good");
+      html += ssRow("Complaints in the app", String(app.complaints.length));
+
+      const u = ssLocalStorageUsage();
+      if (u) {
+        const pct = (u.appChars / 5000000) * 100;
+        html += ssRow("Local storage used", "about " + Math.round(u.appChars / 1024) + " KB of about 5,000 KB (" + pct.toFixed(1) + "%)", pct > 80 ? "bad" : (pct > 50 ? "warn" : "good"));
+        html += ssRow("Complaints list size", "about " + Math.round(u.complaintChars / 1024) + " KB");
+        if (u.damaged > 0) html += ssRow("Safety copy of damaged data", u.damaged + " found. Use Export JSON now.", "bad");
+      } else {
+        html += ssRow("Local storage used", "could not be read", "bad");
+      }
+
+      try { html += await ssMirrorRows(); } catch (e) { html += ssRow("IndexedDB copy", "check failed: " + ((e && e.message) || e), "warn"); }
+
+      try {
+        if (navigator.storage && navigator.storage.estimate) {
+          const est = await Promise.race([navigator.storage.estimate(), new Promise(r => setTimeout(() => r(null), 1500))]);
+          // some WebViews always report 0 used, which would be misleading, so that case is not shown
+          if (est && est.usage > 0) html += ssRow("Device storage for this app", ssFmtBytes(est.usage) + " used of about " + ssFmtBytes(est.quota));
+        }
+      } catch (e) { /* estimate is optional */ }
+
+      html += ssRow("Page address", location.href);
+      if (seq !== ssRefreshSeq) return; // a newer refresh is running; let it draw
+      box.innerHTML = html;
+    }
+
+    // Rebuilds the IndexedDB copy from what the app holds now. The main (local storage) data is not touched.
+    function repairIdbCopy() {
+      const out = document.getElementById("storage-selftest-result");
+      if (!IdbMirror.supported) {
+        if (out) { out.style.color = "#b91c1c"; out.textContent = "FAIL: IndexedDB is not available in this WebView."; }
+        return;
+      }
+      triggerAppConfirm("Re-copy to IndexedDB", "This replaces the IndexedDB copy with the complaints the app holds now. Your main data is not changed. Continue?", async (ok) => {
+        if (!ok) return;
+        if (out) { out.style.color = ""; out.textContent = "Re-copying..."; }
+        const r = await IdbMirror.resync();
+        if (out) {
+          out.style.color = r.ok ? "#15803d" : "#b91c1c";
+          out.textContent = r.ok ? ("PASS: IndexedDB copy rebuilt (" + app.complaints.length + " complaints).") : ("FAIL: " + (r.error || "unknown error"));
+        }
+        refreshStorageStatus();
+      });
+    }
+
+    // Writes and reads one record in a throw-away database (age_br2_selftest). It never touches app data.
+    function runStorageSelfTest() {
+      const out = document.getElementById("storage-selftest-result");
+      const btn = document.getElementById("btn-storage-selftest");
+      if (!out) return;
+      out.style.color = "";
+      if (!IdbMirror.supported) {
+        out.textContent = "FAIL: IndexedDB is not available in this WebView. The app keeps using local storage.";
+        out.style.color = "#b91c1c";
+        return;
+      }
+      if (btn) btn.disabled = true;
+      out.textContent = "Testing...";
+      const NAME = "age_br2_selftest";
+      const t0 = performance.now();
+      let finished = false;
+      let dbRef = null;
+      let timer = null;
+      const done = (ok, msg) => {
+        if (finished) return;
+        finished = true;
+        if (timer) clearTimeout(timer);
+        try { if (dbRef) dbRef.close(); } catch (e) {}
+        try { indexedDB.deleteDatabase(NAME); } catch (e) {}
+        out.textContent = (ok ? "PASS: " : "FAIL: ") + msg;
+        out.style.color = ok ? "#15803d" : "#b91c1c";
+        if (btn) btn.disabled = false;
+      };
+      timer = setTimeout(() => done(false, "timed out after 6 seconds. The app keeps using local storage."), 6000);
+      try {
+        const req = indexedDB.open(NAME, 1);
+        req.onupgradeneeded = () => { req.result.createObjectStore("probe", { keyPath: "id" }); };
+        req.onerror = () => done(false, "could not open the test database (" + ((req.error && req.error.message) || "unknown error") + ").");
+        req.onblocked = () => done(false, "the test database is blocked by another connection.");
+        req.onsuccess = () => {
+          const db = req.result;
+          if (finished) { try { db.close(); } catch (e) {} return; }
+          dbRef = db;
+          const val = "v" + Math.random();
+          const tx = db.transaction("probe", "readwrite");
+          tx.objectStore("probe").put({ id: "x", v: val });
+          tx.oncomplete = () => {
+            const g = db.transaction("probe", "readonly").objectStore("probe").get("x");
+            g.onsuccess = () => {
+              const ok = !!g.result && g.result.v === val;
+              done(ok, ok ? "IndexedDB write and read work here (" + Math.round(performance.now() - t0) + " ms)." : "the value read back did not match.");
+            };
+            g.onerror = () => done(false, "the read failed.");
+          };
+          tx.onerror = tx.onabort = () => done(false, "the write failed (" + ((tx.error && tx.error.message) || "unknown error") + ").");
+        };
+      } catch (e) {
+        done(false, (e && e.message) || "unexpected error");
+      }
+    }
+    // ===== END: STORAGE STATUS PANEL AND SELF-TEST =====
 
     function renderTodayTable() {
       const today = document.getElementById("input-date").value;
@@ -1228,12 +1706,12 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
 
       tbody.innerHTML = list.map(c => `
         <tr style="${editingComplaintId === c.id ? 'background:#fffbeb;' : ''}">
-          <td><strong>${c.zone}</strong></td>
-          <td>${c.unit}</td>
-          <td>${c.bldgNo}</td>
-          <td>${c.complaint}</td>
+          <td><strong>${rrrtEsc(c.zone)}</strong></td>
+          <td>${rrrtEsc(c.unit)}</td>
+          <td>${rrrtEsc(c.bldgNo)}</td>
+          <td>${rrrtEsc(c.complaint)}</td>
           <td>${rrrtEsc(getCat(c))}</td>
-          <td><span class="badge-pill ${sourcePillClass(c.source)}">${c.source}</span></td>
+          <td><span class="badge-pill ${sourcePillClass(c.source)}">${rrrtEsc(c.source)}</span></td>
           <td style="text-align:center;">
             <button style="border:none;background:#e0f2fe;color:#0369a1;padding:4px 8px;border-radius:4px;font-weight:700;font-size:0.75rem;cursor:pointer;margin-right:4px;" onclick="startEditComplaint('${c.id}')">Edit ✏️</button>
             <button style="border:none;background:#fee2e2;color:var(--theme-primary);padding:4px 8px;border-radius:4px;font-weight:700;font-size:0.75rem;cursor:pointer;" onclick="removeComplaint('${c.id}')">✕</button>
@@ -1326,7 +1804,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
         const item = items[i];
         if (item) {
           const currentSerial = String(startSNo + i).padStart(2, '0');
-          let bldgMarkup = item.bldgNo;
+          let bldgMarkup = rrrtEsc(item.bldgNo);
           let cellClass = "";
 
           if (item.source === "ARMAAN") {
@@ -1346,11 +1824,11 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
           rows += `
             <tr>
               <td style="width: 5%; font-weight: bold;">${currentSerial}</td>
-              <td style="width: 14%; text-align: left; padding-left: 6px;">${item.unit}</td>
+              <td style="width: 14%; text-align: left; padding-left: 6px;">${rrrtEsc(item.unit)}</td>
               <td style="width: var(--col-bldg-w);" class="${cellClass}">${bldgMarkup}</td>
-              <td style="width: var(--col-complaint-w); text-align: left; padding-left: 6px;">${item.complaint}</td>
+              <td style="width: var(--col-complaint-w); text-align: left; padding-left: 6px;">${rrrtEsc(item.complaint)}</td>
               <td style="width: 11%;"></td>
-              <td style="width: 14%;">${item.mobile || ''}</td>
+              <td style="width: 14%;">${rrrtEsc(item.mobile || '')}</td>
               <td style="width: 11%;"></td>
             </tr>
           `;
@@ -2326,7 +2804,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
       const dCat = document.getElementById("summary-cat-filter").value;
       const dayList = app.complaints.filter(c => c.date === selDate && (dCat === "ALL" || getCat(c) === dCat));
 
-      let z3Sec = 0, z3Otm = 0;
+      let z3Sec = 0, z3Otm = 0; z4SecB = 0, z4SecC = 0, z4Otm = 0;
       let armSecA = 0, armSecB = 0, armSecC = 0, armZ3Otm = 0, armZ4Otm = 0;
       let rrrtSecA = 0, rrrtSecB = 0, rrrtSecC = 0, rrrtZ3Otm = 0, rrrtZ4Otm = 0;
 
@@ -2348,6 +2826,12 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
           if (type === "SECTOR") z3Sec++;
           else z3Otm++;
         }
+		
+		 if (zone === "Zone-IV") {
+          if (c.unit.includes("SEC 'B'")) z4SecB++;
+          else if (c.unit.includes("SEC 'C'")) z4SecC++;
+          else z4Otm++;
+        }
 
         if (c.source === "ARMAAN") {
           if (c.unit.includes("SEC 'A'")) armSecA++;
@@ -2360,6 +2844,9 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
 
       document.getElementById("day-z3-sec").innerText = z3Sec;
       document.getElementById("day-z3-otm").innerText = z3Otm;
+	  document.getElementById("day-z4-secb").innerText = z4SecB;
+	  document.getElementById("day-z4-secc").innerText = z4SecC;
+      document.getElementById("day-z4-otm").innerText = z4Otm;
       document.getElementById("day-arm-seca").innerText = armSecA;
       document.getElementById("day-arm-secb").innerText = armSecB;
       document.getElementById("day-arm-secc").innerText = armSecC;
@@ -2395,14 +2882,14 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
 
       tbody.innerHTML = filtered.slice().reverse().map(c => `
         <tr style="${editingComplaintId === c.id ? 'background:#fffbeb;' : ''}">
-          <td>${c.date}</td>
-          <td><strong>${c.zone}</strong></td>
-          <td>${c.unit}</td>
-          <td>${c.bldgNo}</td>
-          <td>${c.complaint}</td>
+          <td>${rrrtEsc(c.date)}</td>
+          <td><strong>${rrrtEsc(c.zone)}</strong></td>
+          <td>${rrrtEsc(c.unit)}</td>
+          <td>${rrrtEsc(c.bldgNo)}</td>
+          <td>${rrrtEsc(c.complaint)}</td>
           <td>${rrrtEsc(getCat(c))}</td>
-          <td>${c.mobile || '-'}</td>
-          <td><span class="badge-pill ${sourcePillClass(c.source)}">${c.source}</span></td>
+          <td>${rrrtEsc(c.mobile) || '-'}</td>
+          <td><span class="badge-pill ${sourcePillClass(c.source)}">${rrrtEsc(c.source)}</span></td>
           <td style="text-align:center;">
             <button style="border:none;background:#e0f2fe;color:#0369a1;padding:4px 8px;border-radius:4px;font-weight:700;font-size:0.75rem;cursor:pointer;margin-right:4px;" onclick="startEditComplaint('${c.id}')">Edit ✏️</button>
             <button style="border:none;background:#fee2e2;color:var(--theme-primary);padding:4px 8px;border-radius:4px;font-weight:700;font-size:0.75rem;cursor:pointer;" onclick="removeComplaint('${c.id}')">✕</button>
@@ -2686,27 +3173,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
       if (dialogCallback) dialogCallback(result);
     }
 
-        // ===== START: HTML HOT-PATCH AND DATA IMPORT/EXPORT FUNCTIONS =====
-    function handleAppCodeUpdate(e) {
-      const file = e.target.files[0];
-      if (!file) return;
-
-      const reader = new FileReader();
-      reader.onload = function(evt) {
-        const newHtml = evt.target.result;
-        if (!newHtml.includes("AGE B/R-II")) {
-          return triggerAppAlert("Invalid File", "Please select a valid index.html application file.");
-        }
-
-        if (typeof AndroidBridge !== "undefined" && AndroidBridge.updateAppCode) {
-          AndroidBridge.updateAppCode(newHtml);
-        } else {
-          triggerAppAlert("Browser Mode", "Code read successfully. Reload to apply.");
-        }
-      };
-      reader.readAsText(file);
-    }
-
+    
     /* ==========================================================================
        BACKUP & RESTORE (JSON + EXCEL CSV)
        ========================================================================== */
@@ -2717,13 +3184,14 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
         presets: catPresets(DEFAULT_CATEGORY),
         categories: app.categories,
         slips: app.slips,
+        importLedger: rrrtLedgerLoad(),
         version: 3,
         settings: app.settings,
         exportedAt: new Date().toISOString()
       };
 
       const jsonStr = JSON.stringify(payload, null, 2);
-      const fileName = `AGE_BR2_COMPLAINTS_${new Date().toISOString().split("T")[0]}.json`;
+      const fileName = `AGE_BR2_COMPLAINTS_${todayLocal()}.json`;
 
       if (typeof AndroidBridge !== "undefined" && AndroidBridge.shareFile) {
         const base64Str = btoa(unescape(encodeURIComponent(jsonStr)));
@@ -2749,7 +3217,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
         csv += `"${c.date}","${c.zone}","${c.unit}","${c.bldgNo}","${c.complaint}","${c.mobile || ''}","${c.source}","${getCat(c)}"\n`;
       });
 
-      const fileName = `AGE_BR2_COMPLAINTS_${new Date().toISOString().split("T")[0]}.csv`;
+      const fileName = `AGE_BR2_COMPLAINTS_${todayLocal()}.csv`;
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -2783,7 +3251,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
           const existingIdSet = new Set(app.complaints.map(c => c.id));
           const existingFpSet = new Set(app.complaints.map(getFingerprint));
 
-          let added = 0, addedUnits = 0, addedCats = 0, addedPresets = 0, addedSlips = 0;
+          let added = 0, addedUnits = 0, addedCats = 0, addedPresets = 0, addedSlips = 0, addedLedger = 0;
           parsed.complaints.forEach(item => {
             const fp = getFingerprint(item);
             if (!existingIdSet.has(item.id) && !existingFpSet.has(fp)) {
@@ -2832,6 +3300,13 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
             }
             if (addedSlips) persistSlips();
           }
+          if (parsed.importLedger && parsed.importLedger.rows && typeof parsed.importLedger.rows === "object") {
+            const led = rrrtLedgerLoad();
+            Object.keys(parsed.importLedger.rows).forEach(k => {
+              if (!Object.prototype.hasOwnProperty.call(led.rows, k)) { led.rows[k] = parsed.importLedger.rows[k] === "S" ? "S" : "I"; addedLedger++; }
+            });
+            if (addedLedger) rrrtLedgerSave(led);
+          }
           sortUnitsListAlphabetical();
           localStorage.setItem("age_v6_units", JSON.stringify(app.units));
           persistComplaints();
@@ -2845,7 +3320,7 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
           renderDayWiseMatrix();
           e.target.value = "";
 
-          const summary = `${added} complaint(s), ${addedUnits} unit(s), ${addedCats} categor(ies) and ${addedPresets} complaint type(s) and ${addedSlips} slip version(s) merged.`;
+          const summary = `${added} complaint(s), ${addedUnits} unit(s), ${addedCats} categor(ies) and ${addedPresets} complaint type(s) and ${addedSlips} slip version(s) merged.` + (addedLedger ? ` ${addedLedger} import-history entr(ies) merged.` : "");
           if (parsed.settings && typeof parsed.settings === "object") {
             triggerAppConfirm("Restore Settings?", summary + " Also replace the current print/app settings with the ones in this backup?", (restore) => {
               if (restore) {
@@ -2867,6 +3342,671 @@ NOTE: Documentation comments only; application code and behavior are unchanged.
       };
       reader.readAsText(file);
     }
+
+    // ===== START: RRRT FILE IMPORT, PHASE A (READ CSV/XLSX, MAP COLUMNS, PREVIEW; NOTHING IS SAVED) =====
+    const RRRT_IMPORT_MAP_KEY = "age_v6_import_map";
+    const RRRT_IMPORT_FIELDS = [
+      { key: "unit",    label: "Sector / Unit",           required: true,  rx: [/sector/i, /^unit/i] },
+      { key: "bldg",    label: "Building no.",            required: true,  rx: [/bldg|building|quarter|qtr/i] },
+      { key: "details", label: "Complaint details",       required: true,  rx: [/detail|descri/i] },
+      { key: "subcat",  label: "Sub category",            required: true,  rx: [/sub\s*-?\s*categ/i] },
+      { key: "mobile",  label: "Contact / mobile",        required: false, rx: [/contact|mobile|phone|\bmob/i] },
+      { key: "maincat", label: "Complaint category (B/R)", required: false, rx: [/^complaint\s*categ/i, /^categ/i] },
+      { key: "date",    label: "Date (shown only)",       required: false, rx: [/^date/i, /timestamp/i] }
+    ];
+    const RRRT_IMPORT_ORDER = ["subcat", "maincat", "mobile", "bldg", "details", "unit", "date"]; // most specific first
+    const RRRT_IMPORT_MAX_BYTES = 15 * 1024 * 1024;
+    const RRRT_IMPORT_MAX_ROWS = 50000;
+
+    const RrrtImport = { state: null };
+
+    // ---------- small helpers ----------
+    function rrrtKey(s) { return String(s == null ? "" : s).toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+    function rrrtUnitKey(s) { return rrrtKey(s).replace(/^SECTOR/, "SEC"); }
+    function rrrtColLetter(i) { let n = i + 1, s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+    function rrrtCell(row, i) { if (i == null || i < 0) return ""; const v = row[i]; return v == null ? "" : String(v); }
+    function rrrtStripZeros(x) { return x.replace(/(^|[^0-9])0+(?=\d)/g, "$1"); }
+
+    function rrrtReadFile(file) {
+      return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = () => reject(new Error("The file could not be read."));
+        r.readAsArrayBuffer(file);
+      });
+    }
+
+    // ---------- CSV ----------
+    function rrrtParseCsv(text) {
+      if (text.indexOf("\u0000") > -1) throw new Error("This file does not look like a CSV or .xlsx spreadsheet.");
+      const firstLine = text.split(/\r?\n/, 1)[0] || "";
+      const cnt = ch => firstLine.split(ch).length - 1;
+      let delim = ",";
+      if (cnt(";") > cnt(",") && cnt(";") >= cnt("\t")) delim = ";";
+      else if (cnt("\t") > cnt(",") && cnt("\t") > cnt(";")) delim = "\t";
+      const rows = [];
+      let row = [], field = "", inQ = false;
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (inQ) {
+          if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else inQ = false; }
+          else field += c;
+        } else if (c === '"') inQ = true;
+        else if (c === delim) { row.push(field); field = ""; }
+        else if (c === "\n" || c === "\r") {
+          if (c === "\r" && text[i + 1] === "\n") i++;
+          row.push(field); field = "";
+          rows.push(row); row = [];
+          if (rows.length > RRRT_IMPORT_MAX_ROWS + 5) break;
+        } else field += c;
+      }
+      if (field !== "" || row.length) { row.push(field); rows.push(row); }
+      return rows;
+    }
+
+    // ---------- XLSX (zip + XML, no outside library) ----------
+    async function rrrtReadXlsx(buf) {
+      const u8 = new Uint8Array(buf), dv = new DataView(buf), dec = new TextDecoder("utf-8");
+      let eocd = -1;
+      for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+        if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+      }
+      if (eocd < 0) throw new Error("This does not look like a valid .xlsx file.");
+      const total = dv.getUint16(eocd + 10, true);
+      let p = dv.getUint32(eocd + 16, true);
+      const entries = {};
+      for (let n = 0; n < total; n++) {
+        if (p + 46 > u8.length || dv.getUint32(p, true) !== 0x02014b50) throw new Error("The .xlsx file is damaged (file list).");
+        const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+        const nl = dv.getUint16(p + 28, true), el = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+        const lho = dv.getUint32(p + 42, true);
+        entries[dec.decode(u8.subarray(p + 46, p + 46 + nl))] = { method: method, csize: csize, lho: lho };
+        p += 46 + nl + el + cl;
+      }
+      async function readText(name) {
+        const e = entries[name];
+        if (!e) return null;
+        if (dv.getUint32(e.lho, true) !== 0x04034b50) throw new Error("The .xlsx file is damaged (entry header).");
+        const start = e.lho + 30 + dv.getUint16(e.lho + 26, true) + dv.getUint16(e.lho + 28, true);
+        const data = u8.subarray(start, start + e.csize);
+        if (e.method === 0) return dec.decode(data);
+        if (e.method === 8) {
+          if (typeof DecompressionStream === "undefined") throw new Error("This WebView cannot open .xlsx files. Please save the sheet as CSV and import that.");
+          const out = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer();
+          return dec.decode(out);
+        }
+        throw new Error("The .xlsx file uses an unsupported compression.");
+      }
+      const parseXml = txt => {
+        const d = new DOMParser().parseFromString(txt, "application/xml");
+        if (d.getElementsByTagName("parsererror").length) throw new Error("The .xlsx file is damaged (XML).");
+        return d;
+      };
+
+      // shared strings (skip phonetic runs)
+      const shared = [];
+      const ssTxt = await readText("xl/sharedStrings.xml");
+      if (ssTxt) {
+        Array.from(parseXml(ssTxt).getElementsByTagName("si")).forEach(si => {
+          shared.push(Array.from(si.getElementsByTagName("t")).filter(t => !t.parentNode || t.parentNode.nodeName !== "rPh").map(t => t.textContent).join(""));
+        });
+      }
+
+      // sheet list
+      let sheetDefs = [];
+      const wbTxt = await readText("xl/workbook.xml");
+      const relTxt = await readText("xl/_rels/workbook.xml.rels");
+      if (wbTxt && relTxt) {
+        const rels = {};
+        Array.from(parseXml(relTxt).getElementsByTagName("Relationship")).forEach(r => { rels[r.getAttribute("Id")] = r.getAttribute("Target"); });
+        Array.from(parseXml(wbTxt).getElementsByTagName("sheet")).forEach(sh => {
+          const rid = sh.getAttribute("r:id") || sh.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+          let t = rels[rid];
+          if (!t) return;
+          t = t.charAt(0) === "/" ? t.slice(1) : "xl/" + t;
+          sheetDefs.push({ name: sh.getAttribute("name") || "Sheet", path: t });
+        });
+      }
+      if (!sheetDefs.length) {
+        sheetDefs = Object.keys(entries).filter(k => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort().map((k, i) => ({ name: "Sheet " + (i + 1), path: k }));
+      }
+      if (!sheetDefs.length) throw new Error("No sheets were found in this .xlsx file.");
+
+      const sheets = [];
+      for (const def of sheetDefs) {
+        const txt = await readText(def.path);
+        if (!txt) continue;
+        const doc = parseXml(txt);
+        const grid = [];
+        let seqRow = 0;
+        Array.from(doc.getElementsByTagName("row")).forEach(rowEl => {
+          seqRow++;
+          const rn = parseInt(rowEl.getAttribute("r"), 10) || seqRow;
+          if (rn > RRRT_IMPORT_MAX_ROWS + 5) return;
+          const arr = grid[rn - 1] || (grid[rn - 1] = []);
+          let seqCol = -1;
+          Array.from(rowEl.getElementsByTagName("c")).forEach(c => {
+            const ref = c.getAttribute("r");
+            let col;
+            if (ref) {
+              const letters = ref.replace(/[0-9]/g, "").toUpperCase();
+              col = 0;
+              for (let k = 0; k < letters.length; k++) col = col * 26 + (letters.charCodeAt(k) - 64);
+              col -= 1;
+            } else col = seqCol + 1;
+            seqCol = col;
+            if (col > 200) return;
+            const t = c.getAttribute("t");
+            const vEl = c.getElementsByTagName("v")[0];
+            let val = "";
+            if (t === "s") val = vEl ? (shared[parseInt(vEl.textContent, 10)] || "") : "";
+            else if (t === "inlineStr") val = Array.from(c.getElementsByTagName("t")).map(x => x.textContent).join("");
+            else if (t === "e") val = "";
+            else if (t === "b") val = vEl && vEl.textContent === "1" ? "TRUE" : "FALSE";
+            else val = vEl ? vEl.textContent : "";
+            arr[col] = val;
+          });
+        });
+        for (let i = 0; i < grid.length; i++) if (!grid[i]) grid[i] = [];
+        sheets.push({ name: def.name, grid: grid });
+      }
+      if (!sheets.length) throw new Error("No readable sheets were found in this .xlsx file.");
+      return sheets;
+    }
+
+    // ---------- table, column mapping ----------
+    function rrrtTableFromGrid(grid) {
+      const h = grid.findIndex(r => r && r.filter(c => String(c == null ? "" : c).trim() !== "").length >= 2);
+      if (h < 0) return null;
+      const headers = [];
+      const hr = grid[h];
+      for (let i = 0; i < hr.length; i++) headers.push(String(hr[i] == null ? "" : hr[i]).replace(/\s+/g, " ").trim());
+      return { headers: headers, rows: grid.slice(h + 1), firstRowNo: h + 2 };
+    }
+
+    function rrrtAutoMap(headers) {
+      let saved = {};
+      try { saved = JSON.parse(localStorage.getItem(RRRT_IMPORT_MAP_KEY)) || {}; } catch (e) { saved = {}; }
+      const map = {}, used = new Set(), decided = new Set();
+      RRRT_IMPORT_FIELDS.forEach(f => {
+        if (saved[f.key] === "") { map[f.key] = null; decided.add(f.key); return; }
+        if (typeof saved[f.key] === "string") {
+          const i = headers.indexOf(saved[f.key]);
+          if (i > -1 && !used.has(i)) { map[f.key] = i; used.add(i); decided.add(f.key); }
+        }
+      });
+      RRRT_IMPORT_ORDER.forEach(k => {
+        if (decided.has(k)) return;
+        const f = RRRT_IMPORT_FIELDS.find(x => x.key === k);
+        map[k] = null;
+        for (const rx of f.rx) {
+          const i = headers.findIndex((h, idx) => !used.has(idx) && rx.test(h));
+          if (i > -1) { map[k] = i; used.add(i); break; }
+        }
+      });
+      return map;
+    }
+
+    function rrrtSaveMap(headers, map) {
+      try {
+        const out = {};
+        RRRT_IMPORT_FIELDS.forEach(f => { out[f.key] = map[f.key] == null ? "" : headers[map[f.key]]; });
+        localStorage.setItem(RRRT_IMPORT_MAP_KEY, JSON.stringify(out));
+      } catch (e) { /* remembering the columns is optional */ }
+    }
+
+    // ---------- cleaning functions ----------
+    function rrrtNormBldg(raw, unit) {
+      const s = String(raw == null ? "" : raw).replace(/\s+/g, " ").trim().toUpperCase();
+      if (!s) return "";
+      let m = s.match(/^POST\s*(?:NO\.?)?\s*(.+)$/);
+      if (m) return "POST NO. " + rrrtStripZeros(m[1].trim());
+      m = s.match(/^(ST|P|T)\s*[-\u2013\u2014]?\s*(\d.*)$/);
+      if (m) return m[1] + "-" + rrrtStripZeros(m[2].replace(/\s+/g, ""));
+      const pre = unit && unit.prefix ? unit.prefix : null;
+      if (!/^\d/.test(s) || pre === "TEXT") return s;
+      if (pre === "POST") return "POST NO. " + rrrtStripZeros(s);
+      if (pre) return pre + "-" + rrrtStripZeros(s.replace(/\s+/g, ""));
+      return s;
+    }
+
+    function rrrtNormMobile(raw) {
+      let s = String(raw == null ? "" : raw).trim();
+      if (!s) return { text: "", ok: true };
+      if (/^\d+(\.\d+)?e\+?\d+$/i.test(s)) { const n = Number(s); if (isFinite(n)) s = n.toFixed(0); }
+      s = s.replace(/\.0+$/, "");
+      let d = s.replace(/\D/g, "");
+      if (d.length === 12 && d.indexOf("91") === 0) d = d.slice(2);
+      if (d.length === 11 && d.charAt(0) === "0") d = d.slice(1);
+      return { text: d, ok: d.length === 10 };
+    }
+
+    function rrrtShowDate(raw) {
+      const s = String(raw == null ? "" : raw).trim();
+      if (/^\d{5}(\.\d+)?$/.test(s)) {
+        const n = parseFloat(s);
+        if (n > 20000 && n < 80000) {
+          const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(n) * 86400000);
+          return String(d.getUTCDate()).padStart(2, "0") + "/" + String(d.getUTCMonth() + 1).padStart(2, "0") + "/" + d.getUTCFullYear();
+        }
+      }
+      return s;
+    }
+
+    function rrrtSplitCats(raw) {
+      return String(raw == null ? "" : raw).split(/[,;&\/\n+]|\band\b/i).map(t => t.trim()).filter(Boolean);
+    }
+
+    // ---------- Phase B: import ledger (remembers rows already imported or skipped) ----------
+    const RRRT_LEDGER_KEY = "age_v6_import_ledger";
+    function rrrtHash(s) {
+      let h1 = 0x811c9dc5, h2 = 5381;
+      for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 ^= c; h1 = Math.imul(h1, 16777619) >>> 0; h2 = (Math.imul(h2, 33) + c) >>> 0; }
+      return h1.toString(36) + h2.toString(36) + s.length.toString(36);
+    }
+    function rrrtLedgerLoad() {
+      let raw = null;
+      try { raw = localStorage.getItem(RRRT_LEDGER_KEY); } catch (e) { return { v: 1, rows: {}, last: null }; }
+      if (raw !== null) {
+        try { const v = JSON.parse(raw); if (v && typeof v === "object" && v.rows && typeof v.rows === "object" && !Array.isArray(v.rows)) return v; } catch (e) { /* damaged: rescue copy below */ }
+        try { localStorage.setItem(RRRT_LEDGER_KEY + "_damaged_" + Date.now(), raw); localStorage.removeItem(RRRT_LEDGER_KEY); } catch (e) {}
+      }
+      return { v: 1, rows: {}, last: null };
+    }
+    function rrrtLedgerSave(l) { try { localStorage.setItem(RRRT_LEDGER_KEY, JSON.stringify(l)); return true; } catch (e) { return false; } }
+    function rrrtLedgerGet(l, fp) { return Object.prototype.hasOwnProperty.call(l.rows, fp) ? l.rows[fp] : ""; }
+    // Fingerprint of the whole sheet row (all cells), so it does not depend on the column mapping.
+    function rrrtRowFp(row) {
+      const cells = Array.from(row || [], v => String(v == null ? "" : v).replace(/\s+/g, " ").trim().toLowerCase());
+      while (cells.length && cells[cells.length - 1] === "") cells.pop();
+      return cells.length ? rrrtHash(cells.join("|")) : "";
+    }
+    function rrrtIsoMinusDays(iso, n) {
+      const p = iso.split("-").map(Number), d = new Date(p[0], p[1] - 1, p[2] - n);
+      return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    }
+    // Complaints (any source) for the same unit, building and category inside the duplicate window.
+    function rrrtExistingMatches(unitName, bldg, cat, today) {
+      const lim = rrrtIsoMinusDays(today, parseInt(app.settings.dupDays) || 7), out = [];
+      app.complaints.forEach(c => {
+        if (!c || !c.unit || !c.bldgNo || !c.date || c.date < lim || c.date > today) return;
+        if (c.unit.trim().toUpperCase() !== unitName.trim().toUpperCase() || c.bldgNo.trim().toUpperCase() !== bldg.toUpperCase() || getCat(c) !== cat) return;
+        const dt = c.date.split("-"), src = c.source === "ARMAAN" ? "Armaan" : (c.source === "RRRT" ? "RRRT" : "Register");
+        const lbl = dt[2] + "/" + dt[1] + " (" + src + ")";
+        if (out.indexOf(lbl) < 0) out.push(lbl);
+      });
+      return out;
+    }
+    function rrrtSlipCovers(u, cat) {
+      const today = todayLocal(), probe = { date: today, unit: u.name, zone: u.zone, type: u.type, source: "RRRT", category: cat };
+      return activeSlipsOn(today, "RRRT").some(v => slipMatches(v, probe));
+    }
+    // Problems that stop a row from being imported (cheap; safe to call for every row).
+    function rrrtBlockers(r) {
+      if (r.skip) return [r.skip];
+      const b = [];
+      if (!r.unitRaw) b.push("Sector is empty");
+      else if (!r.unit) b.push("Unit '" + r.unitRaw + "' is not in your directory");
+      else if (r.unit.type !== "SECTOR") b.push("'" + r.unit.name + "' is not a sector (OTM and institutes are not supported in this import yet)");
+      if (!r.bldg) b.push("Building number is empty");
+      if (!String(r.details || "").trim()) b.push("Complaint details are empty");
+      if (!r.catSel.length) b.push("Choose at least one category");
+      return b;
+    }
+    // earlier ticked row in the same file for the same sector, building and a shared category
+    function rrrtFileDupNote(st, r) {
+      if (!r.unit) return "";
+      for (let k = 0; k < r.idx; k++) {
+        const o = st.parsed[k];
+        if (!o.on || !o.unit || o.unit.name !== r.unit.name || o.bldg !== r.bldg) continue;
+        if (o.catSel.some(c => r.catSel.indexOf(c) > -1)) return "#" + o.rowNo;
+      }
+      return "";
+    }
+    // Soft warnings (do not block): shown on the row card.
+    function rrrtRowWarnings(st, r) {
+      const w = [], today = todayLocal();
+      r.cats.filter(c => !c.name).forEach(c => w.push("Sheet category '" + c.raw + "' is not in your categories"));
+      if (!r.mobileOk) w.push("Mobile is not 10 digits - it will be left blank");
+      if (r.unit) r.catSel.forEach(cat => {
+        const m = rrrtExistingMatches(r.unit.name, r.bldg, cat, today);
+        if (m.length) w.push("Possible repeat - " + cat + " already logged " + m.join(", "));
+        if (!rrrtSlipCovers(r.unit, cat)) w.push("No active RRRT slip covers " + cat + " for " + r.unit.name + ", so it will not print");
+      });
+      const d = rrrtFileDupNote(st, r);
+      if (d) w.push("Same sector, building and category as ticked row " + d);
+      return w;
+    }
+    // Default ticks: only clean, new rows. Handled, blocked, repeat and unknown-category rows start unticked.
+    function rrrtApplyDefaults(st) {
+      const today = todayLocal();
+      st.parsed.forEach(r => {
+        r.on = false;
+        if (r.ledger || r.skip || rrrtBlockers(r).length || r.cats.some(c => !c.name)) return;
+        if (r.catSel.some(cat => rrrtExistingMatches(r.unit.name, r.bldg, cat, today).length)) return;
+        if (rrrtFileDupNote(st, r)) return;
+        r.on = true;
+      });
+    }
+
+    // ---------- row parsing ----------
+    function rrrtParseRows(st) {
+      const map = st.map;
+      const unitIdx = {};
+      app.units.forEach(u => { unitIdx[rrrtUnitKey(u.name)] = u; });
+      const catIdx = {};
+      app.categories.forEach(c => { catIdx[rrrtKey(c.name)] = c.name; });
+      const led = rrrtLedgerLoad();
+      const out = [];
+      let blank = 0;
+      st.rows.forEach((r, i) => {
+        const g = k => (map[k] == null ? "" : rrrtCell(r, map[k]));
+        const unitRaw = g("unit").trim(), bldgRaw = g("bldg").trim(), details = g("details").replace(/\s+/g, " ").trim();
+        const subRaw = g("subcat").trim(), mobRaw = g("mobile").trim(), mainCat = g("maincat").trim();
+        if (!unitRaw && !bldgRaw && !details && !subRaw && !mobRaw) { blank++; return; }
+
+        const unit = unitIdx[rrrtUnitKey(unitRaw)] || null;
+        const bldg = rrrtNormBldg(bldgRaw, unit);
+        const mob = rrrtNormMobile(mobRaw);
+        const cats = [], seen = new Set();
+        rrrtSplitCats(subRaw).forEach(tok => {
+          const key = rrrtKey(tok);
+          if (!key || seen.has(key)) return;
+          seen.add(key);
+          cats.push({ raw: tok, name: catIdx[key] || null });
+        });
+
+        let skip = null;
+        if (map.maincat != null && mainCat && !/^b\s*[\/&-]?\s*r$/i.test(mainCat)) skip = "Complaint category is '" + mainCat + "' (not B/R)";
+
+        const fp = rrrtRowFp(r);
+        out.push({
+          idx: out.length, rowNo: st.firstRowNo + i, fp: fp, ledger: fp ? rrrtLedgerGet(led, fp) : "",
+          unitRaw: unitRaw, unit: unit, bldgRaw: bldgRaw, bldg: bldg,
+          details: details, cats: cats, catSel: cats.filter(c => c.name).map(c => c.name),
+          mobile: mob.text, mobileOk: mob.ok, dateShown: rrrtShowDate(g("date")), skip: skip, on: false
+        });
+      });
+      st.blank = blank;
+      return out;
+    }
+
+    // ---------- build and render ----------
+    function rrrtBuildSheet(st) {
+      const t = rrrtTableFromGrid(st.sheets[st.sheetIdx].grid);
+      if (!t) { st.error = "No header row was found in this sheet."; st.headers = []; st.rows = []; st.parsed = []; return; }
+      let rows = t.rows;
+      st.truncated = false;
+      if (rows.length > RRRT_IMPORT_MAX_ROWS) { rows = rows.slice(0, RRRT_IMPORT_MAX_ROWS); st.truncated = true; }
+      st.headers = t.headers; st.rows = rows; st.firstRowNo = t.firstRowNo;
+      st.map = rrrtAutoMap(t.headers);
+      st.error = "";
+      rrrtReparse(st);
+    }
+
+    function rrrtReparse(st) {
+      st.parsed = rrrtParseRows(st);
+      st.ledgerEmpty = Object.keys(rrrtLedgerLoad().rows).length === 0;
+      const req = RRRT_IMPORT_FIELDS.filter(f => f.required && st.map[f.key] == null);
+      st.missing = req.map(f => f.label);
+      if (!st.missing.length) { rrrtSaveMap(st.headers, st.map); rrrtApplyDefaults(st); }
+    }
+
+    function rrrtRenderImport() {
+      const st = RrrtImport.state;
+      const box = document.getElementById("import-body");
+      if (!st || !box) return;
+      let html = "";
+      if (st.loading) { box.innerHTML = '<div class="imp-note">Reading ' + rrrtEsc(st.fileName) + '...</div>'; return; }
+      if (st.fatal) { box.innerHTML = '<div class="imp-err">' + rrrtEsc(st.fatal) + '</div><div class="imp-file">Choose another file with the Import RRRT file button.</div>'; return; }
+      if (st.done) {
+        const d = st.done;
+        html += '<div class="imp-note" style="background:#dcfce7; color:#166534;">Imported ' + d.added + ' complaint' + (d.added === 1 ? "" : "s") + ' from ' + d.rows + ' row' + (d.rows === 1 ? "" : "s") + '.' + (d.handled ? ' ' + d.handled + ' other row' + (d.handled === 1 ? "" : "s") + ' marked as handled.' : '') + '</div>';
+        if (d.unmatched) html += '<div class="imp-err" style="background:#fffbeb; color:#78350f; border-color:#f59e0b;">' + d.unmatched + ' imported complaint' + (d.unmatched === 1 ? " is" : "s are") + ' not covered by any active RRRT slip and will not print. Check Settings &gt; Slip Builder.</div>';
+        html += '<div style="display:flex; gap:8px;"><button type="button" class="btn btn-secondary" style="flex:1;" onclick="rrrtUndoLast()">Undo this import</button><button type="button" class="btn btn-primary" style="flex:1;" onclick="closeRrrtImport()">Done</button></div>';
+        box.innerHTML = html;
+        return;
+      }
+
+      const t = todayLocal().split("-");
+      html += '<div class="imp-note">Tick the rows to import. Nothing is saved until you press Import. Imported complaints are dated today (' + t[2] + '/' + t[1] + '/' + t[0] + ').</div>';
+      html += '<div class="imp-file">File: ' + rrrtEsc(st.fileName) + '</div>';
+      if (app.units.length === 0) html += '<div class="imp-err">Your unit directory is empty. Restore your backup first so sectors can be matched.</div>';
+      if (st.sheets.length > 1) {
+        html += '<div class="form-group"><label>Sheet</label><select class="gf-select" onchange="rrrtImportSetSheet(this.value)">' +
+          st.sheets.map((sh, i) => '<option value="' + i + '"' + (i === st.sheetIdx ? " selected" : "") + '>' + rrrtEsc(sh.name) + '</option>').join("") + '</select></div>';
+      }
+      if (st.error) { box.innerHTML = html + '<div class="imp-err">' + rrrtEsc(st.error) + '</div>'; return; }
+
+      const opts = cur => '<option value="">(none)</option>' + st.headers.map((h, i) =>
+        '<option value="' + i + '"' + (cur === i ? " selected" : "") + '>' + rrrtEsc(h || ("Column " + rrrtColLetter(i))) + '</option>').join("");
+      const mapOpen = st.mapOpen || st.missing.length > 0;
+      const mapHtml = '<details class="imp-map"' + (mapOpen ? " open" : "") + ' ontoggle="if(RrrtImport.state){RrrtImport.state.mapOpen=this.open;}"><summary>Columns' +
+        (st.missing.length ? ' - please choose: ' + rrrtEsc(st.missing.join(", ")) : ' - detected automatically (tap to check)') + '</summary>' +
+        RRRT_IMPORT_FIELDS.map(f => '<div class="imp-maprow"><label>' + rrrtEsc(f.label) + (f.required ? " *" : "") + '</label><select onchange="rrrtImportSetMap(\'' + f.key + '\', this.value)">' + opts(st.map[f.key]) + '</select></div>').join("") +
+        '</details>';
+      if (st.missing.length) { box.innerHTML = html + mapHtml; return; }
+
+      const P = st.parsed;
+      const nTick = P.filter(r => r.on).length;
+      const nDone = P.filter(r => r.ledger || r.skip).length;
+      const nCheck = P.length - nTick - nDone;
+      const nRecs = P.filter(r => r.on).reduce((a, r) => a + r.catSel.length, 0);
+      html += '<div class="imp-chips">' +
+        '<div class="imp-chip"><b>' + P.length + '</b><span>Rows</span></div>' +
+        '<div class="imp-chip good"><b>' + nTick + '</b><span>Ticked</span></div>' +
+        '<div class="imp-chip ' + (nCheck ? "warn" : "") + '"><b>' + nCheck + '</b><span>Check</span></div>' +
+        '<div class="imp-chip"><b>' + nDone + '</b><span>Handled</span></div></div>';
+      html += '<div class="imp-file">Ticked rows become ' + nRecs + ' RRRT complaint' + (nRecs === 1 ? "" : "s") + ' (one per category).' +
+        (st.blank ? ' ' + st.blank + ' empty row' + (st.blank === 1 ? "" : "s") + ' ignored.' : '') +
+        (st.truncated ? ' Only the first ' + RRRT_IMPORT_MAX_ROWS + ' rows are read.' : '') + '</div>';
+      if (st.ledgerEmpty) html += '<div class="imp-note" style="background:#fffbeb; color:#78350f;">First import: this file may contain complaints you already handled. Untick the old rows, tick today\'s new ones, then use "Import + mark the rest handled" so they never come back.</div>';
+      html += mapHtml;
+
+      let list = P;
+      if (st.hideDone) list = list.filter(r => !(r.ledger || r.skip));
+      if (st.onlyIssues) list = list.filter(r => !r.on);
+      const sm = 'height:30px; padding:0 10px; font-size:0.72rem;';
+      html += '<div class="imp-tools"><span>' + list.length + ' row' + (list.length === 1 ? "" : "s") + ' shown</span><span style="display:flex; gap:6px;">' +
+        '<button type="button" class="btn btn-secondary" style="' + sm + '" onclick="rrrtImportTickAll(true)">Tick all ready</button>' +
+        '<button type="button" class="btn btn-secondary" style="' + sm + '" onclick="rrrtImportTickAll(false)">Untick all</button></span></div>';
+      html += '<div class="imp-tools"><label><input type="checkbox" ' + (st.hideDone ? "checked " : "") + 'onchange="rrrtImportToggleDone(this.checked)"> Hide handled rows</label>' +
+        '<label><input type="checkbox" ' + (st.onlyIssues ? "checked " : "") + 'onchange="rrrtImportToggleIssues(this.checked)"> Only unticked rows</label></div>';
+
+      const shown = list.slice(0, st.limit);
+      html += shown.map(r => {
+        const handled = !!(r.ledger || r.skip);
+        const block = handled ? [] : rrrtBlockers(r);
+        const warn = handled ? [] : rrrtRowWarnings(st, r);
+        const cls = handled ? "skip" : (r.on ? "" : "check");
+        const was = r.bldgRaw && r.bldgRaw.replace(/\s+/g, "").toUpperCase() !== r.bldg.replace(/\s+/g, "") ? '<span class="imp-was">was ' + rrrtEsc(r.bldgRaw) + '</span>' : "";
+        const unitTag = '<span class="imp-tag' + (r.unit && r.unit.type === "SECTOR" ? "" : " bad") + '">' + rrrtEsc(r.unit ? r.unit.name : (r.unitRaw || "no unit")) + '</span>';
+        let h = '<div class="imp-row ' + cls + '"><div class="imp-r1">' +
+          '<input type="checkbox" class="imp-tick" ' + (r.on ? "checked " : "") + ((handled || block.length) ? "disabled " : "") + 'onchange="rrrtImportSetOn(' + r.idx + ', this.checked)">' +
+          '<span class="imp-n">#' + r.rowNo + (r.dateShown ? " - " + rrrtEsc(r.dateShown) : "") + '</span>' + unitTag + '<span>' + rrrtEsc(r.bldg || "no building") + '</span>' + was + '</div>';
+        if (handled) {
+          h += '<div class="imp-det">' + rrrtEsc(r.details || "(no details)") + '</div>' +
+            '<div class="imp-flags" style="color:#64748b;">' + rrrtEsc(r.skip ? r.skip : (r.ledger === "S" ? "Marked as handled in an earlier import" : "Already imported")) + '</div></div>';
+          return h;
+        }
+        h += '<div class="imp-det"><input type="text" class="imp-edit" value="' + rrrtEsc(r.details) + '" oninput="rrrtImportSetDetails(' + r.idx + ', this.value)"></div>' +
+          '<div class="chip-container" style="margin:4px 0;">' + app.categories.map((c, i) => {
+            const on = r.catSel.indexOf(c.name) > -1;
+            return '<div class="chip' + (on ? " active" : "") + '" onclick="rrrtImportToggleCat(' + r.idx + ', ' + i + ')">' + (on ? "✓ " : "") + rrrtEsc(c.name) + '</div>';
+          }).join("") + '</div>' +
+          '<div class="imp-r3"><span style="color:' + (r.mobileOk ? "inherit" : "#b91c1c") + ';">' + rrrtEsc(r.mobile || "no mobile") + '</span></div>';
+        if (block.length) h += '<div class="imp-flags bad">' + block.map(f => rrrtEsc(f)).join("<br>") + '</div>';
+        if (warn.length) h += '<div class="imp-flags">' + warn.map(f => rrrtEsc(f)).join("<br>") + '</div>';
+        return h + '</div>';
+      }).join("");
+      if (list.length > shown.length) html += '<button type="button" class="btn btn-secondary imp-more" onclick="rrrtImportMore()">Show more (' + (list.length - shown.length) + ' left)</button>';
+      html += '<div class="imp-bar"><button type="button" class="btn btn-primary" ' + (nTick ? "" : "disabled ") + 'onclick="rrrtImportCommit(false)">Import ' + nTick + ' row' + (nTick === 1 ? "" : "s") + ' (' + nRecs + ' complaint' + (nRecs === 1 ? "" : "s") + ')</button>' +
+        '<button type="button" class="btn btn-secondary" onclick="rrrtImportCommit(true)">' + (nTick ? "Import + mark the rest handled" : "Mark all unticked rows as handled") + '</button></div>';
+      box.innerHTML = html;
+    }
+
+    // ---------- Phase B: review actions ----------
+    function rrrtImportRow(i) { const st = RrrtImport.state; return st && st.parsed ? st.parsed[i] : null; }
+    function rrrtImportSetOn(i, on) {
+      const r = rrrtImportRow(i); if (!r) return;
+      r.on = !!on && !r.ledger && !r.skip && !rrrtBlockers(r).length;
+      rrrtRenderImport();
+    }
+    function rrrtImportSetDetails(i, v) { const r = rrrtImportRow(i); if (r) r.details = String(v); } // no re-render while typing
+    function rrrtImportToggleCat(i, ci) {
+      const r = rrrtImportRow(i), c = app.categories[ci];
+      if (!r || !c) return;
+      const k = r.catSel.indexOf(c.name);
+      if (k > -1) r.catSel.splice(k, 1); else r.catSel.push(c.name);
+      if (rrrtBlockers(r).length) r.on = false;
+      rrrtRenderImport();
+    }
+    function rrrtImportTickAll(on) {
+      const st = RrrtImport.state; if (!st) return;
+      st.parsed.forEach(r => { r.on = !!on && !r.ledger && !r.skip && !rrrtBlockers(r).length; });
+      rrrtRenderImport();
+    }
+    function rrrtImportToggleDone(on) { const st = RrrtImport.state; if (st) { st.hideDone = !!on; st.limit = 40; rrrtRenderImport(); } }
+
+    // ---------- Phase B: commit and undo ----------
+    function rrrtRefreshViews() { renderTodayTable(); buildPrintableSlips(); updateHistoryDisplay(); renderMonthlySummary(); renderDayWiseMatrix(); }
+    function rrrtUpdateUndoButton() {
+      const b = document.getElementById("rrrt-undo-btn");
+      if (!b) return;
+      const l = rrrtLedgerLoad().last;
+      b.style.display = (l && l.id) ? "inline-flex" : "none";
+    }
+    function rrrtImportCommit(markRest) {
+      const st = RrrtImport.state;
+      if (!st || st.done || !st.parsed) return;
+      const picked = st.parsed.filter(r => r.on && !r.ledger && !r.skip && !rrrtBlockers(r).length);
+      const pickedSet = new Set(picked);
+      const rest = markRest ? st.parsed.filter(r => !pickedSet.has(r) && !r.ledger && r.fp) : [];
+      if (!picked.length && !rest.length) return triggerAppAlert("Nothing To Do", "Tick at least one row first.");
+      const nRecs = picked.reduce((a, r) => a + r.catSel.length, 0);
+      let msg = picked.length ? "Add " + nRecs + " RRRT complaint" + (nRecs === 1 ? "" : "s") + " from " + picked.length + " row" + (picked.length === 1 ? "" : "s") + ", dated today." : "No complaints will be added.";
+      if (rest.length) msg += " " + rest.length + " other row" + (rest.length === 1 ? "" : "s") + " (including rows with problems) will be remembered as handled and will not appear in future imports.";
+      msg += " You can undo the latest import afterwards.";
+      triggerAppConfirm("Import RRRT Complaints", msg, ok => { if (ok) rrrtDoCommit(picked, rest); });
+    }
+    function rrrtDoCommit(picked, rest) {
+      const st = RrrtImport.state;
+      if (!st || st.done) return;
+      const today = todayLocal(), batchId = "IMP-" + Date.now();
+      const taken = new Set(app.complaints.map(c => c.id)), recs = [];
+      picked.forEach(r => {
+        r.catSel.forEach(cat => {
+          const id = newComplaintId(taken); taken.add(id);
+          recs.push({
+            id: id, date: today, unit: r.unit.name, zone: r.unit.zone, type: r.unit.type, bldgNo: r.bldg,
+            complaint: String(r.details).replace(/\s+/g, " ").trim().toUpperCase(),
+            mobile: r.mobileOk ? r.mobile : "", source: "RRRT", category: cat, importBatch: batchId
+          });
+        });
+      });
+      const before = app.complaints;
+      if (recs.length) {
+        app.complaints = before.concat(recs);
+        if (!persistComplaints()) { app.complaints = before; return; } // persistComplaints already explained the problem
+      }
+      const led = rrrtLedgerLoad(), imported = [], handled = [];
+      picked.forEach(r => { led.rows[r.fp] = "I"; imported.push(r.fp); });
+      rest.forEach(r => { led.rows[r.fp] = "S"; handled.push(r.fp); });
+      led.last = { id: batchId, at: Date.now(), count: recs.length, fps: imported, skipped: handled };
+      if (!rrrtLedgerSave(led)) {
+        app.complaints = before; persistComplaints(); // roll back so nothing can be imported twice
+        return triggerAppAlert("Import Cancelled", "The import history could not be saved (device storage may be full), so nothing was imported. Use Settings > Export JSON, free some space and try again.");
+      }
+      const vs = activeSlipsOn(today, "RRRT");
+      const unmatched = recs.filter(c => !vs.some(v => slipMatches(v, c))).length;
+      rrrtRefreshViews();
+      rrrtUpdateUndoButton();
+      st.done = { added: recs.length, rows: picked.length, handled: rest.length, unmatched: unmatched, batchId: batchId };
+      rrrtRenderImport();
+    }
+    function rrrtUndoLast() {
+      const led = rrrtLedgerLoad(), last = led.last;
+      if (!last || !last.id) { rrrtUpdateUndoButton(); return triggerAppAlert("Undo Import", "There is no import to undo."); }
+      const n = app.complaints.filter(c => c.importBatch === last.id).length;
+      triggerAppConfirm("Undo Last Import", "This removes the " + n + " complaint" + (n === 1 ? "" : "s") + " added by the import of " + new Date(last.at).toLocaleString() + " (even if you edited them) and makes its rows importable again. Only the latest import can be undone. Continue?", ok => {
+        if (!ok) return;
+        const before = app.complaints;
+        if (n) {
+          if (editingComplaintId && before.some(c => c.id === editingComplaintId && c.importBatch === last.id)) cancelComplaintEdit();
+          app.complaints = before.filter(c => c.importBatch !== last.id);
+          if (!persistComplaints()) { app.complaints = before; return; }
+        }
+        (last.fps || []).concat(last.skipped || []).forEach(fp => { delete led.rows[fp]; });
+        led.last = null;
+        const saved = rrrtLedgerSave(led);
+        rrrtRefreshViews();
+        rrrtUpdateUndoButton();
+        if (RrrtImport.state) closeRrrtImport();
+        triggerAppAlert("Undo Import", saved ? "The import was undone." : "The complaints were removed, but the import history could not be updated, so those sheet rows may stay hidden from future imports.");
+      });
+    }
+
+    // ---------- entry points used by the page ----------
+    async function onRrrtImportFile(ev) {
+      const input = ev.target;
+      const file = input.files && input.files[0];
+      if (!file) return;
+      document.getElementById("import-overlay").classList.add("open");
+      document.body.style.overflow = "hidden";
+      const st = RrrtImport.state = { fileName: file.name, loading: true, sheets: [], sheetIdx: 0, headers: [], rows: [], parsed: [], map: {}, missing: [], limit: 40, onlyIssues: false, hideDone: true, done: null, mapOpen: false, error: "", fatal: "" };
+      rrrtRenderImport();
+      try {
+        if (file.size > RRRT_IMPORT_MAX_BYTES) throw new Error("This file is larger than 15 MB. Please export only the recent rows.");
+        const buf = await rrrtReadFile(file);
+        const head = new Uint8Array(buf.slice(0, 4));
+        if (head[0] === 0x50 && head[1] === 0x4B) st.sheets = await rrrtReadXlsx(buf);
+        else if (head[0] === 0xD0 && head[1] === 0xCF) throw new Error("This is an old .xls file. Please save it as .xlsx or CSV and try again.");
+        else {
+          let text;
+          try { text = new TextDecoder("utf-8", { fatal: true }).decode(buf); }
+          catch (e) { text = new TextDecoder("windows-1252").decode(buf); } // CSV saved by older Excel versions
+          st.sheets = [{ name: "CSV", grid: rrrtParseCsv(text) }];
+        }
+        if (RrrtImport.state !== st) return; // closed while reading
+        st.loading = false;
+        rrrtBuildSheet(st);
+      } catch (e) {
+        st.loading = false;
+        st.fatal = (e && e.message) || "The file could not be opened.";
+      } finally {
+        input.value = "";
+      }
+      rrrtRenderImport();
+    }
+
+    function closeRrrtImport() {
+      RrrtImport.state = null;
+      const box = document.getElementById("import-body");
+      if (box) box.innerHTML = "";
+      document.getElementById("import-overlay").classList.remove("open");
+      document.body.style.overflow = "";
+    }
+    function rrrtImportSetMap(key, val) {
+      const st = RrrtImport.state;
+      if (!st) return;
+      const idx = val === "" ? null : parseInt(val, 10);
+      if (idx != null) RRRT_IMPORT_FIELDS.forEach(f => { if (f.key !== key && st.map[f.key] === idx) st.map[f.key] = null; });
+      st.map[key] = idx;
+      st.limit = 40;
+      rrrtReparse(st);
+      rrrtRenderImport();
+    }
+    function rrrtImportSetSheet(i) {
+      const st = RrrtImport.state;
+      if (!st) return;
+      st.sheetIdx = parseInt(i, 10) || 0;
+      st.limit = 40;
+      rrrtBuildSheet(st);
+      rrrtRenderImport();
+    }
+    function rrrtImportMore() { const st = RrrtImport.state; if (st) { st.limit += 40; rrrtRenderImport(); } }
+    function rrrtImportToggleIssues(on) { const st = RrrtImport.state; if (st) { st.onlyIssues = !!on; st.limit = 40; rrrtRenderImport(); } }
+    // ===== END: RRRT FILE IMPORT, PHASE A =====
     // ===== END: JAVASCRIPT APPLICATION LOGIC =====
   </script>
   <!-- ===== END: JAVASCRIPT APPLICATION LOGIC ===== -->
