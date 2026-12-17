@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE B/R-II Dashboard</title>
+<!-- READ-ONLY page: it reads the app's saved data and never writes it. Keep it beside index.html. -->
+<style>
+:root{--bg:#eeeef6;--card:#fff;--ink:#17171f;--mute:#70707f;--line:#e6e6f0;--a:#4f46e5;--b:#2aa7ff;--c:#22b07d;--d:#f59e0b;--e:#ec4899}
+body.dark{--bg:#0e0e13;--card:#191920;--ink:#f2f2f7;--mute:#9b9bab;--line:#2c2c37;--a:#7c5cff;color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,Roboto,Arial,sans-serif}
+body{background:var(--bg);color:var(--ink);padding:12px 12px 32px}
+main{max-width:900px;margin:auto;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.wide{grid-column:1/-1}
+.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+h1{font-size:1.4rem;flex:1}h2{font-size:.95rem;margin-bottom:12px}
+a,input,select{font-size:.85rem;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:9px 12px;text-decoration:none}
+section{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:16px;min-width:0;animation:rise .45s cubic-bezier(.2,.8,.2,1) both}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}}
+.kpis{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+.kpis section b{display:block;font-size:2rem}
+section.hero{background:var(--a);border-color:var(--a);color:#fff}
+.m{color:var(--mute);font-size:.75rem}.hero .m{color:#fff}
+.bars{display:flex;gap:8px;height:150px;align-items:stretch;text-align:center;font-size:.72rem}
+.bars div{flex:1;display:flex;flex-direction:column;gap:4px}
+.bars i{flex:1;display:flex;align-items:flex-end;background:var(--line);border-radius:8px;overflow:hidden}
+.bars u{width:100%;background:var(--b);border-radius:8px;transform-origin:bottom;animation:grow .7s both}
+@keyframes grow{from{transform:scaleY(0)}}
+svg{width:100%;height:auto;overflow:visible}
+svg text{fill:var(--mute);font-size:11px;text-anchor:middle}
+.donut{display:flex;gap:16px;align-items:center}
+.ring{width:110px;height:110px;flex:none;border-radius:50%;display:grid;place-items:center}
+.ring span{width:78px;height:78px;border-radius:50%;background:var(--card);display:grid;place-items:center;font-weight:800;font-size:1.3rem}
+.key{flex:1;font-size:.8rem}
+.row{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--line);font-size:.8rem;overflow-wrap:anywhere}
+.row:last-child{border:0}
+.warn{border-color:var(--d)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <div class="top wide">
+    <a href="index.html" onclick="if(history.length>1){history.back();return false}">‹ Back</a>
+    <h1>Dashboard</h1>
+    <input type="month" id="month" aria-label="Month">
+    <select id="cat" aria-label="Category"></select>
+  </div>
+  <div id="out" class="wide"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const read = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const pad = n => String(n).padStart(2, "0");
+const iso = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const COL = ["var(--a)","var(--b)","var(--c)","var(--d)","var(--e)","#8b8b99"];
+
+const list = v => Array.isArray(v) ? v : [];
+const ALL = list(read("age_v6_complaints", [])).filter(c => c && typeof c.date === "string");
+const UNITS = list(read("age_v6_units", []));
+const SLIPS = list(read("age_v6_slips", []));
+const cfg = read("age_v6_cfg", {});
+if (cfg.uiTheme === "theme-slate") document.body.className = "dark";
+
+const cat = c => c.category ? String(c.category).trim().toUpperCase() : "SEWAGE";
+const unit = c => UNITS.find(u => u.name === c.unit);
+const zone = c => (unit(c) || c).zone;
+
+// Same rule the app uses to decide whether a complaint gets printed on a slip.
+function onSlip(c) {
+  if (!SLIPS.length) return cat(c) === "SEWAGE" && ["Zone-III","Zone-IV"].includes(zone(c));
+  const ids = [...new Set(SLIPS.map(s => s.slipId))];
+  return ids.some(id => {
+    const v = SLIPS.filter(s => s.slipId === id && s.validFrom <= c.date).sort((a, b) => a.validFrom.localeCompare(b.validFrom)).pop();
+    if (!v || v.active === false || (v.layout === "RRRT") !== (c.source === "RRRT") || !list(v.categories).includes(cat(c))) return false;
+    const mode = (v.zoneModes || {})[zone(c)];
+    if (!mode) return false;
+    if ((unit(c) || c).type === "SECTOR") return mode !== "OTM" && (!v.sectors || v.sectors.includes(c.unit));
+    return mode !== "MD";
+  });
+}
+
+function group(items, key) {
+  const m = new Map();
+  items.forEach(c => { const k = key(c); m.set(k, (m.get(k) || 0) + 1); });
+  return [...m].sort((a, b) => b[1] - a[1]);
+}
+const rows = (pairs, empty) => pairs.length ? pairs.map(p => `<div class="row"><span>${esc(p[0])}</span><b>${esc(p[1])}</b></div>`).join("") : `<div class="m">${empty}</div>`;
+const card = (title, body, cls) => `<section class="${cls || ""}"><h2>${title}</h2>${body}</section>`;
+const kpi = (label, value, note, cls) => `<section class="${cls || ""}"><span class="m">${label}</span><b>${value}</b><span class="m">${note}</span></section>`;
+
+function donut(pairs) {
+  if (pairs.length > 6) pairs = pairs.slice(0, 5).concat([["Others", pairs.slice(5).reduce((a, p) => a + p[1], 0)]]);
+  const total = pairs.reduce((a, p) => a + p[1], 0);
+  let at = 0;
+  const stops = pairs.map((p, i) => { const from = at; at += p[1] / total * 100; return `${COL[i]} ${from}% ${at}%`; });
+  return `<div class="donut"><div class="ring" style="background:${total ? `conic-gradient(${stops})` : "var(--line)"}"><span>${total}</span></div>
+    <div class="key">${pairs.map((p, i) => `<div class="row"><span><b style="color:${COL[i]}">●</b> ${esc(p[0])}</span><b>${p[1]}</b></div>`).join("") || '<div class="m">No complaints</div>'}</div></div>`;
+}
+
+function render() {
+  const month = $("month").value || iso(new Date()).slice(0, 7);
+  const pick = $("cat").value;
+  const data = ALL.filter(c => pick === "ALL" || cat(c) === pick);
+  const [y, m] = month.split("-").map(Number);
+  const now = new Date(), today = iso(now), current = month === today.slice(0, 7);
+  const inMonth = data.filter(c => c.date.startsWith(month));
+
+  // Previous month; while the month is still running, compare the same number of days only.
+  const prev = iso(new Date(y, m - 2, 1)).slice(0, 7);
+  const before = data.filter(c => c.date.startsWith(prev) && (!current || c.date.slice(8) <= today.slice(8))).length;
+  const sofar = current ? inMonth.filter(c => c.date <= today).length : inMonth.length;
+  const diff = sofar - before;
+
+  const end = current ? now : new Date(y, m, 0);
+  const week = [6,5,4,3,2,1,0].map(n => { const d = new Date(end.getFullYear(), end.getMonth(), end.getDate() - n); return [d, data.filter(c => c.date === iso(d)).length]; });
+  const wmax = Math.max(1, ...week.map(w => w[1]));
+  const bars = `<div class="bars">${week.map(([d, n]) => `<div><b>${n}</b><i><u style="height:${n / wmax * 100}%"></u></i>${d.getDate()} ${MON[d.getMonth()]}</div>`).join("")}</div>`;
+
+  const six = [5,4,3,2,1,0].map(n => { const d = new Date(y, m - 1 - n, 1); return [MON[d.getMonth()], data.filter(c => c.date.startsWith(iso(d).slice(0, 7))).length]; });
+  const smax = Math.max(1, ...six.map(s => s[1]));
+  const pts = six.map((s, i) => [20 + i * 56, 100 - s[1] / smax * 80]);
+  const trend = `<svg viewBox="0 0 320 130" role="img" aria-label="Six month trend"><polyline points="${pts.join(" ")}" fill="none" stroke="var(--b)" stroke-width="3" stroke-linejoin="round"/>${pts.map((p, i) => `<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="var(--b)"/><text x="${p[0]}" y="${p[1] - 9}">${six[i][1]}</text><text x="${p[0]}" y="124">${six[i][0]}</text>`).join("")}</svg>`;
+
+  const places = group(inMonth, c => `${c.unit} ${c.bldgNo} (${cat(c)})`).filter(p => p[1] > 1);
+  const missed = inMonth.filter(c => !onSlip(c));
+  const source = { REGISTER: "Register", ARMAAN: "Armaan", RRRT: "RRRT" };
+  const recent = inMonth.slice().reverse().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
+
+  $("out").innerHTML = `<div style="display:grid;gap:12px">
+    <div class="kpis">
+      ${kpi("This month", inMonth.length, MON[m - 1] + " " + y, "hero")}
+      ${kpi("Today", data.filter(c => c.date === today).length, today.split("-").reverse().join("/"))}
+      ${kpi("Change", (diff > 0 ? "+" : "") + diff, current ? "against same days last month" : "against previous month")}
+      ${kpi("Repeat locations", places.length, "logged twice or more")}
+    </div>
+    ${missed.length ? card(missed.length + " complaint(s) not on any slip", rows(missed.slice(0, 5).map(c => [`${c.unit} ${c.bldgNo}`, cat(c)]), ""), "warn") : ""}
+    <div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))">
+      ${card("Last 7 days", bars)}
+      ${card("Six month trend", trend)}
+      ${card("By source", donut(group(inMonth, c => source[c.source] || c.source)))}
+      ${card("By category", donut(group(inMonth, cat)))}
+      ${card("By zone", donut(group(inMonth, c => zone(c) || "Not set")))}
+      ${card("Busiest units", rows(group(inMonth, c => c.unit).slice(0, 6), "No complaints this month"))}
+      ${card("Repeat locations", rows(places.slice(0, 6), "No repeats this month"))}
+      ${card("Recent entries", rows(recent.map(c => [`${c.unit} ${c.bldgNo}: ${c.complaint}`, c.date.slice(8) + "/" + c.date.slice(5, 7)]), "No complaints this month"))}
+    </div></div>`;
+}
+
+$("month").value = iso(new Date()).slice(0, 7);
+$("cat").innerHTML = `<option value="ALL">All categories</option>` + [...new Set(ALL.map(cat))].sort().map(n => `<option>${esc(n)}</option>`).join("");
+$("month").onchange = $("cat").onchange = render;
+render();
+</script>
+</body>
+</html>
