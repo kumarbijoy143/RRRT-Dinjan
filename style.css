@@ -860,3 +860,28 @@ table.slip-grid.rrrt-grid td { height: var(--rrrt-row-h) !important; min-height:
 }
 /* ===== END: CSS STYLESHEET ===== */
   
+
+/* ===== MODERN LOOK: applies only to theme-indigo (Modern Light) and theme-slate (Modern Dark).
+   Screen only, so printed slips are never affected. Delete this block to go back. ===== */
+@media screen {
+body.theme-indigo { --theme-primary:#4f46e5; --theme-primary-dark:#3730a3; --theme-surface-bg:#eeeef6; --theme-card-bg:#fff; --theme-border:#e6e6f0; --theme-text-main:#17171f; --theme-text-muted:#70707f; --field:#f7f7fb; --radius-card:22px; --radius-sm:13px; }
+body.theme-slate { --theme-primary:#7c5cff; --theme-primary-dark:#5b3fd6; --theme-surface-bg:#0e0e13; --theme-card-bg:#191920; --theme-border:#2c2c37; --theme-text-main:#f2f2f7; --theme-text-muted:#9b9bab; --field:#22222b; --theme-shadow-soft:0 12px 32px rgba(0,0,0,.45); --radius-card:22px; --radius-sm:13px; color-scheme:dark; }
+
+body:is(.theme-indigo,.theme-slate) .card { border:1px solid var(--theme-border); animation:riseIn .4s cubic-bezier(.2,.8,.2,1) both; }
+body:is(.theme-indigo,.theme-slate) .card:nth-child(2) { animation-delay:.06s; }
+body:is(.theme-indigo,.theme-slate) .card:nth-child(n+3) { animation-delay:.12s; }
+body:is(.theme-indigo,.theme-slate) :is(input,select,select.gf-select) { background-color:var(--field); }
+body:is(.theme-indigo,.theme-slate) #unit-custom-trigger { background:var(--field) !important; }
+body:is(.theme-indigo,.theme-slate) :is(.btn,.chip,.source-btn,.prefix-switcher button,.zoom-btn) { transition:transform .15s, background-color .2s, color .2s, box-shadow .2s; }
+body:is(.theme-indigo,.theme-slate) :is(.btn,.chip,.source-btn,.prefix-switcher button,.zoom-btn):active { transform:scale(.96); }
+body:is(.theme-indigo,.theme-slate) :is(.btn-primary,.source-btn.active,.prefix-switcher button.active) { box-shadow:0 6px 16px color-mix(in srgb, var(--theme-primary) 35%, transparent); }
+body:is(.theme-indigo,.theme-slate) nav.bottom-nav button.active { background:color-mix(in srgb, var(--theme-primary) 14%, transparent); }
+
+body.theme-slate :is(header,nav.bottom-nav,.bottom-sheet-card,.app-dialog-card,.slip-item,.table-responsive) { background:var(--theme-card-bg); }
+body.theme-slate table.app-table th { background:var(--field); }
+body.theme-slate :is(.zoom-btn,.mv-btn) { background:var(--field); color:var(--theme-text-main); }
+body.theme-slate .sheet-list-item { border-color:var(--theme-border); }
+body.theme-slate .sheet-list-item:active { background:var(--field); }
+}
+@keyframes riseIn { from { opacity:0; transform:translateY(14px); } to { opacity:1; transform:none; } }
+@media (prefers-reduced-motion: reduce) { * { animation:none !important; transition:none !important; } }
